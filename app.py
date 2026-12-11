@@ -38,7 +38,53 @@ def get_cpk_grade(cpk):
 # ==========================================
 # 0. WORD EXPORT FUNCTION
 # ==========================================
-def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=False):
+# X-bar / R charts: equal-sized consecutive subgroups (no sorting).
+XR_CONSTANTS = {2: (1.880, 0, 3.267), 3: (1.023, 0, 2.574),
+                4: (0.729, 0, 2.282), 5: (0.577, 0, 2.114),
+                6: (0.483, 0, 2.004), 7: (0.419, 0.076, 1.924),
+                8: (0.373, 0.136, 1.864), 9: (0.337, 0.184, 1.816),
+                10: (0.308, 0.223, 1.777)}
+
+def build_xr_charts(raw_data, n, synthetic=False):
+    k, remainder = divmod(len(raw_data), n)
+    if k < 2:
+        return [], None, remainder
+    groups = np.asarray(raw_data[:k*n], dtype=float).reshape(k, n)
+    means = groups.mean(axis=1)
+    ranges = np.ptp(groups, axis=1)
+    center, rbar = means.mean(), ranges.mean()
+    a2, d3, d4 = XR_CONSTANTS[n]
+    if rbar <= 0:
+        return [], None, remainder
+    summary = pd.DataFrame({"Subgroup": np.arange(1, k+1), "Mean": means, "Range": ranges})
+    figures = []
+    for name, vals, cl, lcl, ucl, ylabel in [
+        ("X-bar Control Chart", means, center, center-a2*rbar, center+a2*rbar, "Subgroup Mean"),
+        ("R Control Chart", ranges, rbar, d3*rbar, d4*rbar, "Subgroup Range")]:
+        fig, ax = plt.subplots(figsize=(11, 5))
+        fig.patch.set_facecolor('#ffffff')
+        ax.set_facecolor('#f8f9fa')
+        x = np.arange(1, k+1)
+        outside = (vals < lcl) | (vals > ucl)
+        ax.plot(x, vals, color='#5B9BD5', marker='o', linewidth=1.5, markersize=5)
+        ax.scatter(x[outside], vals[outside], color='red', s=45, zorder=5, label='Outside control limits') if outside.any() else None
+        for label, v, color, ls in [('UCL', ucl, 'red', '--'), ('CL', cl, 'green', '-'), ('LCL', lcl, 'red', '--')]:
+            ax.axhline(v, color=color, linestyle=ls, linewidth=1.4, label=f'{label} = {v:.4f}')
+        ax.set_title(f'{name} (n={n}, k={k})', fontweight='bold', fontsize=13)
+        ax.set_xlabel('Subgroup (input order)', fontweight='bold')
+        ax.set_ylabel(ylabel, fontweight='bold')
+        ax.set_xticks(x[::max(1, int(np.ceil(k/20)))])
+        ax.grid(axis='y', linestyle='--', alpha=.6)
+        ax.legend(loc='upper left', bbox_to_anchor=(1.01, 1), fontsize=9)
+        ax.margins(y=.15)
+        if synthetic:
+            fig.text(.5, .01, 'Synthetic simulation data — not actual production measurements', ha='center', fontsize=9, color='gray')
+        fig.tight_layout(rect=(0, .035 if synthetic else 0, 1, 1))
+        figures.append((name, fig))
+        summary[name + ' OOC'] = outside
+    return figures, summary, remainder
+
+def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=False, xr_figures=(), xr_note=None):
     doc = Document()
     doc.add_heading(title, 0)
     if synthetic:
@@ -61,6 +107,15 @@ def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=Fal
     fig.savefig(img_buf, format='png', bbox_inches='tight', dpi=300)
     img_buf.seek(0)
     doc.add_picture(img_buf, width=Inches(6.5))
+
+    if xr_note:
+        doc.add_paragraph(xr_note)
+    for chart_name, chart_fig in xr_figures:
+        doc.add_heading(chart_name, level=2)
+        buf = io.BytesIO()
+        chart_fig.savefig(buf, format="png", bbox_inches="tight", dpi=300)
+        buf.seek(0)
+        doc.add_picture(buf, width=Inches(6.5))
 
     # 3. Metrics Table
     doc.add_heading('3. Process Capability Summary', level=1)
@@ -239,6 +294,16 @@ with tab_formulas:
     st.latex(r"\sigma_{target}=\frac{USL-\mu_{target}}{3C_{pk,target}}\quad\text{(upper only)}")
     st.caption("The app generates samples using the target parameters, then recalculates the indices using the actual generated sample mean and sample standard deviation.")
     st.warning("Indices require s > 0. This app uses overall sample standard deviation, so its Cp/Cpk values correspond to Pp/Ppk when the conventional within-subgroup definition of Cp/Cpk is used. Real process capability also requires a stable process and an appropriate distribution model. Synthetic data do not demonstrate actual production capability.")
+
+    st.markdown("### 2.7 X-bar and R Control Chart Formulas")
+    st.latex(r"\bar{x}_i=\frac{1}{n}\sum_{j=1}^{n}x_{ij},\qquad R_i=\max_j(x_{ij})-\min_j(x_{ij})")
+    st.latex(r"\bar{\bar{x}}=\frac{1}{k}\sum_{i=1}^{k}\bar{x}_i,\qquad \bar R=\frac{1}{k}\sum_{i=1}^{k}R_i")
+    st.markdown("**X-bar Chart**")
+    st.latex(r"UCL=\bar{\bar{x}}+A_2\bar R,\quad CL=\bar{\bar{x}},\quad LCL=\bar{\bar{x}}-A_2\bar R")
+    st.markdown("**R Chart**")
+    st.latex(r"UCL=D_4\bar R,\quad CL=\bar R,\quad LCL=D_3\bar R")
+    st.table(pd.DataFrame([(n, *c) for n,c in XR_CONSTANTS.items()], columns=["Subgroup size (n)", "A2", "D3", "D4"]).set_index("Subgroup size (n)"))
+    st.caption("k = number of complete subgroups. Check R chart before X-bar. Limits are estimated from the displayed data, not LSL/USL. Real data must be in production order and form rational subgroups; simulated charts cannot establish actual stability.")
 
 with tab_analysis:
     # ==========================================
@@ -456,6 +521,28 @@ with tab_analysis:
         )
     
         st.markdown("---")
+        st.markdown("### X-bar & R Control Charts")
+        subgroup_size = st.number_input("Subgroup Size (n)", min_value=2, max_value=10, value=5, step=1, key="xr_subgroup_size")
+        xr_figures, xr_summary, remainder = build_xr_charts(raw_data, int(subgroup_size), synthetic)
+        k = len(raw_data) // int(subgroup_size)
+        xr_note = (f"Consecutive subgroups: n={subgroup_size}, k={k}. "
+                   f"Incomplete final subgroup: {remainder} observation(s) excluded from X-bar/R only. "
+                   "Use rational subgroups in actual production order; statistical control limits are not specification limits.")
+        st.caption(xr_note)
+        if k < 20:
+            st.warning("Fewer than 20 complete subgroups: control limits are preliminary.")
+        if not xr_figures:
+            st.warning("X-bar/R charts require at least two complete subgroups and positive average range.")
+        for chart_name, chart_fig in xr_figures:
+            st.pyplot(chart_fig)
+            buf = io.BytesIO()
+            chart_fig.savefig(buf, format="png", bbox_inches="tight", dpi=300)
+            st.download_button(f"📥 Download {chart_name} (PNG)", data=buf.getvalue(),
+                               file_name=f"{sanitize_filename(report_title)}_{chart_name.replace(' ', '_')}.png",
+                               mime="image/png", key=f"download_{chart_name}")
+        if xr_summary is not None:
+            st.caption(f"Outside control limits: X-bar = {int(xr_summary['X-bar Control Chart OOC'].sum())}/{k}; R = {int(xr_summary['R Control Chart OOC'].sum())}/{k}. Check R chart first.")
+        st.markdown("---")
         st.markdown("### Process Capability Summary Table")
     
         df_metrics = pd.DataFrame({
@@ -492,7 +579,7 @@ with tab_analysis:
     
         # --- WORD EXPORT ---
         st.markdown("<br>", unsafe_allow_html=True)
-        word_file = generate_word_report(report_title, df_specs, fig_dist, df_metrics, df_raw_view, synthetic=synthetic)
+        word_file = generate_word_report(report_title, df_specs, fig_dist, df_metrics, df_raw_view, synthetic=synthetic, xr_figures=xr_figures, xr_note=xr_note)
     
         st.download_button(
             label="📥 Download Report (Word)",
@@ -503,3 +590,5 @@ with tab_analysis:
         )
 
         plt.close(fig_dist)
+        for _, chart_fig in xr_figures:
+            plt.close(chart_fig)
