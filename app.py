@@ -84,6 +84,45 @@ def build_xr_charts(raw_data, n, synthetic=False):
         summary[name + ' OOC'] = outside
     return figures, summary, remainder
 
+def build_imr_charts(raw_data, synthetic=False):
+    values = np.asarray(raw_data, dtype=float)
+    if len(values) < 2:
+        return [], None
+    mr = np.abs(np.diff(values))
+    center, mrbar = values.mean(), mr.mean()
+    if mrbar <= 0:
+        return [], None
+    summary = {}
+    figures = []
+    for name, x, vals, cl, lcl, ucl, ylabel in [
+        ("Individual Control Chart (I)", np.arange(1, len(values)+1), values,
+         center, center-2.66*mrbar, center+2.66*mrbar, "Individual Value"),
+        ("Moving Range Chart (MR)", np.arange(2, len(values)+1), mr,
+         mrbar, 0.0, 3.267*mrbar, "Moving Range")]:
+        fig, ax = plt.subplots(figsize=(11, 5))
+        fig.patch.set_facecolor('#ffffff')
+        ax.set_facecolor('#f8f9fa')
+        outside = (vals < lcl) | (vals > ucl)
+        ax.plot(x, vals, color='#5B9BD5', marker='o', linewidth=1.5, markersize=5)
+        if outside.any():
+            ax.scatter(x[outside], vals[outside], color='red', s=45, zorder=5, label='Outside control limits')
+        for label, v, color, ls in [('UCL', ucl, 'red', '--'), ('CL', cl, 'green', '-'), ('LCL', lcl, 'red', '--')]:
+            ax.axhline(v, color=color, linestyle=ls, linewidth=1.4, label=f'{label} = {v:.4f}')
+        ax.set_title(name, fontweight='bold', fontsize=13)
+        ax.set_xlabel('Observation (input order)', fontweight='bold')
+        ax.set_ylabel(ylabel, fontweight='bold')
+        ticks = x[::max(1, int(np.ceil(len(x)/20)))]
+        ax.set_xticks(np.unique(np.r_[ticks, x[-1]]))
+        ax.grid(axis='y', linestyle='--', alpha=.6)
+        ax.legend(loc='upper left', bbox_to_anchor=(1.01, 1), fontsize=9)
+        ax.margins(y=.15)
+        if synthetic:
+            fig.text(.5, .01, 'Synthetic simulation data — not actual production measurements', ha='center', fontsize=9, color='gray')
+        fig.tight_layout(rect=(0, .035 if synthetic else 0, 1, 1))
+        figures.append((name, fig))
+        summary[name] = (int(outside.sum()), len(vals))
+    return figures, summary
+
 def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=False, xr_figures=(), xr_note=None):
     doc = Document()
     doc.add_heading(title, 0)
@@ -305,6 +344,14 @@ with tab_formulas:
     st.table(pd.DataFrame([(n, *c) for n,c in XR_CONSTANTS.items()], columns=["Subgroup size (n)", "A2", "D3", "D4"]).set_index("Subgroup size (n)"))
     st.caption("k = number of complete subgroups. Check R chart before X-bar. Limits are estimated from the displayed data, not LSL/USL. Real data must be in production order and form rational subgroups; simulated charts cannot establish actual stability.")
 
+    st.markdown("### 2.8 Individual and Moving Range (I-MR) Control Chart Formulas")
+    st.latex(r"MR_i=|x_i-x_{i-1}|,\quad \overline{MR}=\frac{1}{N-1}\sum_{i=2}^{N}MR_i")
+    st.markdown("**Individual Chart (I)**")
+    st.latex(r"UCL=\bar{x}+2.66\overline{MR},\quad CL=\bar{x},\quad LCL=\bar{x}-2.66\overline{MR}")
+    st.markdown("**Moving Range Chart (MR)**")
+    st.latex(r"UCL=3.267\overline{MR},\quad CL=\overline{MR},\quad LCL=0")
+    st.caption("Use I-MR for individual measurements in production order. Use X-bar/R for rational subgroups. Check MR before I. Control limits are estimated from the data and are independent of specification limits.")
+
 with tab_analysis:
     # ==========================================
     # 2. XỬ LÝ DỮ LIỆU
@@ -521,18 +568,35 @@ with tab_analysis:
         )
     
         st.markdown("---")
-        st.markdown("### X-bar & R Control Charts")
-        subgroup_size = st.number_input("Subgroup Size (n)", min_value=2, max_value=10, value=5, step=1, key="xr_subgroup_size")
-        xr_figures, xr_summary, remainder = build_xr_charts(raw_data, int(subgroup_size), synthetic)
-        k = len(raw_data) // int(subgroup_size)
-        xr_note = (f"Consecutive subgroups: n={subgroup_size}, k={k}. "
-                   f"Incomplete final subgroup: {remainder} observation(s) excluded from X-bar/R only. "
-                   "Use rational subgroups in actual production order; statistical control limits are not specification limits.")
-        st.caption(xr_note)
-        if k < 20:
-            st.warning("Fewer than 20 complete subgroups: control limits are preliminary.")
-        if not xr_figures:
-            st.warning("X-bar/R charts require at least two complete subgroups and positive average range.")
+        st.markdown("### SPC Control Charts")
+        control_method = st.radio("Control Chart Method", ["I-MR Chart (Individual Measurement)", "X-bar & R Chart (Subgroup Measurement)"], key="spc_control_method")
+        if control_method.startswith("I-MR"):
+            xr_figures, imr_summary = build_imr_charts(raw_data, synthetic)
+            xr_note = (f"I-MR: {len(raw_data)} individual observations and {len(raw_data)-1} moving ranges. "
+                       "Input order is preserved. Use actual production order for real data; statistical control limits are not specification limits.")
+            st.caption(xr_note)
+            if len(raw_data) < 20:
+                st.warning("Fewer than 20 observations: control limits are preliminary.")
+            if not xr_figures:
+                st.warning("I-MR requires at least two observations and a positive average moving range.")
+            if imr_summary is not None:
+                i_count, i_total = imr_summary["Individual Control Chart (I)"]
+                mr_count, mr_total = imr_summary["Moving Range Chart (MR)"]
+                st.caption(f"Outside control limits: I = {i_count}/{i_total}; MR = {mr_count}/{mr_total}. Check MR chart first.")
+        else:
+            subgroup_size = st.number_input("Subgroup Size (n)", min_value=2, max_value=10, value=5, step=1, key="xr_subgroup_size")
+            xr_figures, xr_summary, remainder = build_xr_charts(raw_data, int(subgroup_size), synthetic)
+            k = len(raw_data) // int(subgroup_size)
+            xr_note = (f"Consecutive subgroups: n={subgroup_size}, k={k}. "
+                       f"Incomplete final subgroup: {remainder} observation(s) excluded from X-bar/R only. "
+                       "Use rational subgroups in actual production order; statistical control limits are not specification limits.")
+            st.caption(xr_note)
+            if k < 20:
+                st.warning("Fewer than 20 complete subgroups: control limits are preliminary.")
+            if not xr_figures:
+                st.warning("X-bar/R charts require at least two complete subgroups and positive average range.")
+            if xr_summary is not None:
+                st.caption(f"Outside control limits: X-bar = {int(xr_summary['X-bar Control Chart OOC'].sum())}/{k}; R = {int(xr_summary['R Control Chart OOC'].sum())}/{k}. Check R chart first.")
         for chart_name, chart_fig in xr_figures:
             st.pyplot(chart_fig)
             buf = io.BytesIO()
@@ -540,8 +604,6 @@ with tab_analysis:
             st.download_button(f"📥 Download {chart_name} (PNG)", data=buf.getvalue(),
                                file_name=f"{sanitize_filename(report_title)}_{chart_name.replace(' ', '_')}.png",
                                mime="image/png", key=f"download_{chart_name}")
-        if xr_summary is not None:
-            st.caption(f"Outside control limits: X-bar = {int(xr_summary['X-bar Control Chart OOC'].sum())}/{k}; R = {int(xr_summary['R Control Chart OOC'].sum())}/{k}. Check R chart first.")
         st.markdown("---")
         st.markdown("### Process Capability Summary Table")
     
