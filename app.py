@@ -169,8 +169,8 @@ if data_source == "Auto Generate (AI Target)":
     target_cp_min = st.sidebar.number_input("Min Target Cp/Cpk", value=1.35) 
     target_cp_max = st.sidebar.number_input("Max Target Cp/Cpk", value=1.91)
     if primary_mode != "Two-sided":
-        simulation_std = st.sidebar.number_input("Simulation Std Dev (one-sided)", value=0.005, min_value=0.0001, format="%.4f")
-        st.sidebar.caption("Synthetic data only. Mean is derived from the active limit, target capability and simulation standard deviation.")
+        target_mean = st.sidebar.number_input("Target Mean (one-sided)", value=None, step=0.0001, format="%.4f", placeholder="Enter expected mean")
+        st.sidebar.caption("Synthetic data only. Enter a mean above LSL or below USL. Std Dev is calculated automatically from Target Mean and target Cpk.")
 else:
     st.sidebar.subheader("Paste Data")
     manual_input = st.sidebar.text_area("Raw Data Input (from Excel)", height=200)
@@ -200,6 +200,14 @@ if st.session_state.generate_clicked:
             if sample_size < 2 or not (0 < target_cp_min <= target_cp_max) or (not two_sided and target_cp_max < 1.33):
                 st.error("Invalid sample size or target capability range.")
                 st.stop()
+            if not two_sided:
+                if target_mean is None or not np.isfinite(target_mean):
+                    st.error("Please enter a valid Target Mean for one-sided simulation.")
+                    st.stop()
+                mean_distance = target_mean - lsl if lsl is not None else usl - target_mean
+                if not np.isfinite(mean_distance) or mean_distance <= 0:
+                    st.error("Target Mean must be greater than LSL or less than USL, according to the active limit.")
+                    st.stop()
             max_attempts = 2000
             for attempt in range(max_attempts):
                 t_cp = np.random.uniform(target_cp_min, target_cp_max)
@@ -208,10 +216,12 @@ if st.session_state.generate_clicked:
                     max_off = 0.12 * (tolerance / 2) 
                     t_mean = center + np.random.choice([-1, 1]) * np.random.uniform(0.00, max_off)
                 else:
-                    t_sigma = simulation_std
-                    t_mean = lsl + 3 * t_cp * t_sigma if lsl is not None else usl - 3 * t_cp * t_sigma
+                    t_mean = target_mean
+                    t_sigma = mean_distance / (3 * t_cp)
 
                 temp_raw = np.random.normal(loc=t_mean, scale=t_sigma, size=int(sample_size))
+                if not two_sided:
+                    temp_raw = temp_raw - np.mean(temp_raw) + t_mean
                 temp_raw = np.round(temp_raw, 4)
                 
                 c_mean = np.mean(temp_raw)
