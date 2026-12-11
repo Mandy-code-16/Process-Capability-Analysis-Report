@@ -45,6 +45,32 @@ XR_CONSTANTS = {2: (1.880, 0, 3.267), 3: (1.023, 0, 2.574),
                 8: (0.373, 0.136, 1.864), 9: (0.337, 0.184, 1.816),
                 10: (0.308, 0.223, 1.777)}
 
+def simulation_passes_limits(values, method, n, lower, upper, ref_lower, ref_upper):
+    """Screen whole synthetic draws; never modify or reorder observations."""
+    v = np.asarray(values, dtype=float)
+    if len(v) < 2 or not np.isfinite(v).all():
+        return False
+    for bound in (lower, ref_lower):
+        if bound is not None and np.any(v < bound):
+            return False
+    for bound in (upper, ref_upper):
+        if bound is not None and np.any(v > bound):
+            return False
+    if method.startswith("I-MR"):
+        mr = np.abs(np.diff(v))
+        m, r = v.mean(), mr.mean()
+        return bool(r > 0 and np.all(v >= m-2.66*r) and np.all(v <= m+2.66*r)
+                    and np.all(mr <= 3.267*r))
+    k = len(v) // n
+    if k < 2:
+        return False
+    g = v[:k*n].reshape(k, n)
+    means, ranges = g.mean(axis=1), np.ptp(g, axis=1)
+    m, r = means.mean(), ranges.mean()
+    a2, d3, d4 = XR_CONSTANTS[n]
+    return bool(r > 0 and np.all(means >= m-a2*r) and np.all(means <= m+a2*r)
+                and np.all(ranges >= d3*r) and np.all(ranges <= d4*r))
+
 def build_xr_charts(raw_data, n, synthetic=False):
     k, remainder = divmod(len(raw_data), n)
     if k < 2:
@@ -127,7 +153,7 @@ def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=Fal
     doc = Document()
     doc.add_heading(title, 0)
     if synthetic:
-        doc.add_paragraph("Synthetic simulation data — not actual measured production data.")
+        doc.add_paragraph("Synthetic simulation data — selected to meet specification and selected chart pointwise limits; not actual measured production data.")
 
     # 1. Specifications Table
     doc.add_heading('1. Specifications', level=1)
@@ -353,6 +379,10 @@ with tab_formulas:
     st.caption("Use I-MR for individual measurements in production order. Use X-bar/R for rational subgroups. Check MR before I. Control limits are estimated from the data and are independent of specification limits.")
 
 with tab_analysis:
+    control_method = st.radio("Control Chart Method", ["I-MR Chart (Individual Measurement)", "X-bar & R Chart (Subgroup Measurement)"], key="spc_control_method")
+    subgroup_size = 5
+    if not control_method.startswith("I-MR"):
+        subgroup_size = st.number_input("Subgroup Size (n)", min_value=2, max_value=10, value=5, step=1, key="xr_subgroup_size")
     # ==========================================
     # 2. XỬ LÝ DỮ LIỆU
     # ==========================================
@@ -366,6 +396,12 @@ with tab_analysis:
         center = (usl + lsl) / 2 if two_sided else None
         tolerance = usl - lsl if two_sided else None
     
+        if data_source == "Auto Generate (AI Target)":
+            settings = (lsl, usl, secondary_lsl, secondary_usl, sample_size,
+                        target_cp_min, target_cp_max, target_mean if not two_sided else None,
+                        control_method, int(subgroup_size))
+            if st.session_state.get("simulation_settings") != settings:
+                st.session_state.needs_update = True
         if st.session_state.needs_update:
             raw_data = None
         
@@ -382,7 +418,15 @@ with tab_analysis:
                     if not np.isfinite(mean_distance) or mean_distance <= 0:
                         st.error("Target Mean must be greater than LSL or less than USL, according to the active limit.")
                         st.stop()
-                max_attempts = 2000
+                if not control_method.startswith("I-MR") and sample_size < 2 * subgroup_size:
+                    st.error("X-bar/R requires at least two complete subgroups.")
+                    st.stop()
+                lower_bounds = [b for b in (lsl, secondary_lsl) if b is not None]
+                upper_bounds = [b for b in (usl, secondary_usl) if b is not None]
+                if lower_bounds and upper_bounds and max(lower_bounds) >= min(upper_bounds):
+                    st.error("Primary and reference limits leave no positive-width feasible interval.")
+                    st.stop()
+                max_attempts = 10000
                 for attempt in range(max_attempts):
                     t_cp = np.random.uniform(target_cp_min, target_cp_max)
                     if two_sided:
@@ -414,12 +458,12 @@ with tab_analysis:
                         cpk_v = (c_mean - lsl) / (3 * c_std) if lsl is not None else (usl - c_mean) / (3 * c_std)
                         accepted = max(1.33, target_cp_min) <= cpk_v <= target_cp_max
 
-                    if accepted:
+                    if accepted and simulation_passes_limits(temp_raw, control_method, int(subgroup_size), lsl, usl, secondary_lsl, secondary_usl):
                         raw_data = temp_raw
                         break
             
                 if raw_data is None:
-                    st.error("Goal-Seek failed to meet criteria. Try increasing sample size or adjusting target capability.")
+                    st.error("No synthetic draw met capability, specification and selected chart limits after 10,000 attempts. Review the limits, target mean, sample size or capability range.")
                     st.stop()
         
             # --- DATA PROCESSING (MANUAL) ---
@@ -438,10 +482,14 @@ with tab_analysis:
                     st.error("Format Error: Input must be numeric.")
                     st.stop()
                 
+            st.session_state.simulation_settings = settings if data_source == "Auto Generate (AI Target)" else None
             st.session_state.raw_data = raw_data
             st.session_state.raw_data_source = data_source
             st.session_state.needs_update = False
 
+        if st.session_state.get("raw_data_source") != data_source:
+            st.info("Input method changed. Click Generate Reports to analyze the new data source.")
+            st.stop()
         raw_data = st.session_state.raw_data
         synthetic = st.session_state.get("raw_data_source", data_source) == "Auto Generate (AI Target)"
 
@@ -464,7 +512,7 @@ with tab_analysis:
         st.markdown("---")
     
         if synthetic:
-            st.caption("Auto-generated synthetic data for simulation only; not actual measured production data.")
+            st.caption("Synthetic data selected to pass specification limits and the selected charts’ pointwise control limits. Not actual measured production data; not evidence of process stability.")
         st.markdown("### Specifications")
     
         def spec_display(name, lower, upper):
@@ -569,7 +617,6 @@ with tab_analysis:
     
         st.markdown("---")
         st.markdown("### SPC Control Charts")
-        control_method = st.radio("Control Chart Method", ["I-MR Chart (Individual Measurement)", "X-bar & R Chart (Subgroup Measurement)"], key="spc_control_method")
         if control_method.startswith("I-MR"):
             xr_figures, imr_summary = build_imr_charts(raw_data, synthetic)
             xr_note = (f"I-MR: {len(raw_data)} individual observations and {len(raw_data)-1} moving ranges. "
@@ -584,7 +631,6 @@ with tab_analysis:
                 mr_count, mr_total = imr_summary["Moving Range Chart (MR)"]
                 st.caption(f"Outside control limits: I = {i_count}/{i_total}; MR = {mr_count}/{mr_total}. Check MR chart first.")
         else:
-            subgroup_size = st.number_input("Subgroup Size (n)", min_value=2, max_value=10, value=5, step=1, key="xr_subgroup_size")
             xr_figures, xr_summary, remainder = build_xr_charts(raw_data, int(subgroup_size), synthetic)
             k = len(raw_data) // int(subgroup_size)
             xr_note = (f"Consecutive subgroups: n={subgroup_size}, k={k}. "
