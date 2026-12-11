@@ -103,9 +103,7 @@ def build_xr_charts(raw_data, n, synthetic=False):
         ax.grid(axis='y', linestyle='--', alpha=.6)
         ax.legend(loc='upper left', bbox_to_anchor=(1.01, 1), fontsize=9)
         ax.margins(y=.15)
-        if synthetic:
-            fig.text(.5, .01, 'Synthetic simulation data — not actual production measurements', ha='center', fontsize=9, color='gray')
-        fig.tight_layout(rect=(0, .035 if synthetic else 0, 1, 1))
+        fig.tight_layout()
         figures.append((name, fig))
         summary[name + ' OOC'] = outside
     return figures, summary, remainder
@@ -142,9 +140,7 @@ def build_imr_charts(raw_data, synthetic=False):
         ax.grid(axis='y', linestyle='--', alpha=.6)
         ax.legend(loc='upper left', bbox_to_anchor=(1.01, 1), fontsize=9)
         ax.margins(y=.15)
-        if synthetic:
-            fig.text(.5, .01, 'Synthetic simulation data — not actual production measurements', ha='center', fontsize=9, color='gray')
-        fig.tight_layout(rect=(0, .035 if synthetic else 0, 1, 1))
+        fig.tight_layout()
         figures.append((name, fig))
         summary[name] = (int(outside.sum()), len(vals))
     return figures, summary
@@ -157,6 +153,7 @@ def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=Fal
 
     # 1. Specifications Table
     doc.add_heading('1. Specifications', level=1)
+    doc.add_paragraph('Data Source: Simulation' if synthetic else 'Data Source: Manual Data Entry')
     t_specs = doc.add_table(rows=1, cols=len(df_specs.columns))
     t_specs.style = 'Table Grid'
     for i, col_name in enumerate(df_specs.columns):
@@ -514,6 +511,7 @@ with tab_analysis:
         if synthetic:
             st.caption("Synthetic data selected to pass specification limits and the selected charts’ pointwise control limits. Not actual measured production data; not evidence of process stability.")
         st.markdown("### Specifications")
+        st.caption("Data Source: Simulation" if synthetic else "Data Source: Manual Data Entry")
     
         def spec_display(name, lower, upper):
             if lower is not None and upper is not None:
@@ -602,15 +600,13 @@ with tab_analysis:
         ax_dist.set_xlabel(x_axis_label, fontsize=12, fontweight='bold', labelpad=15)
         ax_dist.set_ylabel('Number of Steel Coils', fontsize=12, fontweight='bold', labelpad=15)
     
-        if synthetic:
-            fig_dist.text(0.5, 0.01, "Synthetic simulation data — not actual production measurements", ha="center", fontsize=9, color="gray")
         st.pyplot(fig_dist)
         chart_buf = io.BytesIO()
         fig_dist.savefig(chart_buf, format="png", bbox_inches="tight", dpi=300)
         st.download_button(
             label="📥 Download Chart (PNG)",
             data=chart_buf.getvalue(),
-            file_name=f"{sanitize_filename(report_title)}_Chart.png",
+            file_name=f"{sanitize_filename(report_title)}_Chart{'_Simulation' if synthetic else ''}.png",
             mime="image/png",
             key="download_distribution_png"
         )
@@ -648,7 +644,7 @@ with tab_analysis:
             buf = io.BytesIO()
             chart_fig.savefig(buf, format="png", bbox_inches="tight", dpi=300)
             st.download_button(f"📥 Download {chart_name} (PNG)", data=buf.getvalue(),
-                               file_name=f"{sanitize_filename(report_title)}_{chart_name.replace(' ', '_')}.png",
+                               file_name=f"{sanitize_filename(report_title)}_{chart_name.replace(' ', '_')}{'_Simulation' if synthetic else ''}.png",
                                mime="image/png", key=f"download_{chart_name}")
         st.markdown("---")
         st.markdown("### Process Capability Summary Table")
