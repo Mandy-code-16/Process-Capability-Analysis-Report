@@ -38,9 +38,11 @@ def get_cpk_grade(cpk):
 # ==========================================
 # 0. WORD EXPORT FUNCTION
 # ==========================================
-def generate_word_report(title, df_specs, fig, df_metrics, df_raw):
+def generate_word_report(title, df_specs, fig, df_metrics, df_raw, synthetic=False):
     doc = Document()
     doc.add_heading(title, 0)
+    if synthetic:
+        doc.add_paragraph("Synthetic simulation data — not actual measured production data.")
 
     # 1. Specifications Table
     doc.add_heading('1. Specifications', level=1)
@@ -114,32 +116,48 @@ primary_standard_name = st.sidebar.text_input(
     "Primary Standard Name",
     value="YP"
 )
+primary_mode = st.sidebar.selectbox("Primary Limit Type", ("Two-sided", "Lower only", "Upper only"))
 lsl = st.sidebar.number_input(
     "Primary LSL",
     value=0.330,
-    format="%.3f"
+    format="%.3f",
+    disabled=primary_mode == "Upper only"
 )
 usl = st.sidebar.number_input(
     "Primary USL",
     value=0.376,
-    format="%.3f"
+    format="%.3f",
+    disabled=primary_mode == "Lower only"
 )
+if primary_mode == "Upper only":
+    lsl = None
+if primary_mode == "Lower only":
+    usl = None
+
 
 st.sidebar.markdown("**Secondary / Reference Standard**")
 secondary_standard_name = st.sidebar.text_input(
     "Secondary Standard Name",
     value="Reference Standard"
 )
+secondary_mode = st.sidebar.selectbox("Secondary Limit Type", ("Two-sided", "Lower only", "Upper only"))
 secondary_lsl = st.sidebar.number_input(
     "Secondary LSL",
     value=0.320,
-    format="%.3f"
+    format="%.3f",
+    disabled=secondary_mode == "Upper only"
 )
 secondary_usl = st.sidebar.number_input(
     "Secondary USL",
     value=0.390,
-    format="%.3f"
+    format="%.3f",
+    disabled=secondary_mode == "Lower only"
 )
+if secondary_mode == "Upper only":
+    secondary_lsl = None
+if secondary_mode == "Lower only":
+    secondary_usl = None
+
 
 st.sidebar.markdown("---")
 st.sidebar.header("Data Source")
@@ -150,6 +168,9 @@ if data_source == "Auto Generate (AI Target)":
     st.sidebar.subheader("Target Capability (Grade A or higher)")
     target_cp_min = st.sidebar.number_input("Min Target Cp/Cpk", value=1.35) 
     target_cp_max = st.sidebar.number_input("Max Target Cp/Cpk", value=1.91)
+    if primary_mode != "Two-sided":
+        simulation_std = st.sidebar.number_input("Simulation Std Dev (one-sided)", value=0.005, min_value=0.0001, format="%.4f")
+        st.sidebar.caption("Synthetic data only. Mean is derived from the active limit, target capability and simulation standard deviation.")
 else:
     st.sidebar.subheader("Paste Data")
     manual_input = st.sidebar.text_area("Raw Data Input (from Excel)", height=200)
@@ -163,25 +184,33 @@ if st.sidebar.button("Generate Reports"):
 # ==========================================
 if st.session_state.generate_clicked:
     
-    if usl <= lsl or secondary_usl <= secondary_lsl:
+    if (lsl is not None and usl is not None and usl <= lsl) or (secondary_lsl is not None and secondary_usl is not None and secondary_usl <= secondary_lsl):
         st.error("Input Error: USL must be greater than LSL.")
         st.stop()
         
-    center = (usl + lsl) / 2
-    tolerance = usl - lsl
+    two_sided = lsl is not None and usl is not None
+    center = (usl + lsl) / 2 if two_sided else None
+    tolerance = usl - lsl if two_sided else None
     
     if st.session_state.needs_update:
         raw_data = None
         
         # --- DATA GENERATION (AUTO) ---
         if data_source == "Auto Generate (AI Target)":
+            if sample_size < 2 or not (0 < target_cp_min <= target_cp_max) or (not two_sided and target_cp_max < 1.33):
+                st.error("Invalid sample size or target capability range.")
+                st.stop()
             max_attempts = 2000
             for attempt in range(max_attempts):
                 t_cp = np.random.uniform(target_cp_min, target_cp_max)
-                t_sigma = tolerance / (6 * t_cp)
-                max_off = 0.12 * (tolerance / 2) 
-                t_mean = center + np.random.choice([-1, 1]) * np.random.uniform(0.00, max_off)
-                
+                if two_sided:
+                    t_sigma = tolerance / (6 * t_cp)
+                    max_off = 0.12 * (tolerance / 2) 
+                    t_mean = center + np.random.choice([-1, 1]) * np.random.uniform(0.00, max_off)
+                else:
+                    t_sigma = simulation_std
+                    t_mean = lsl + 3 * t_cp * t_sigma if lsl is not None else usl - 3 * t_cp * t_sigma
+
                 temp_raw = np.random.normal(loc=t_mean, scale=t_sigma, size=int(sample_size))
                 temp_raw = np.round(temp_raw, 4)
                 
@@ -191,11 +220,17 @@ if st.session_state.generate_clicked:
                 if c_std == 0: 
                     continue
                     
-                cp_v = tolerance / (6 * c_std)
-                cpk_v = min((usl - c_mean), (c_mean - lsl)) / (3 * c_std)
-                ca_v = (abs(c_mean - center) / (tolerance / 2)) * 100
-                
-                if (cp_v >= 1.33) and (cpk_v >= 1.33) and (ca_v <= 12.5) and (cp_v <= target_cp_max + 0.1):
+                if two_sided:
+                    cp_v = tolerance / (6 * c_std)
+                    cpk_v = min((usl - c_mean), (c_mean - lsl)) / (3 * c_std)
+                    ca_v = (abs(c_mean - center) / (tolerance / 2)) * 100
+                    
+                    accepted = (cp_v >= 1.33) and (cpk_v >= 1.33) and (ca_v <= 12.5) and (cp_v <= target_cp_max + 0.1)
+                else:
+                    cpk_v = (c_mean - lsl) / (3 * c_std) if lsl is not None else (usl - c_mean) / (3 * c_std)
+                    accepted = max(1.33, target_cp_min) <= cpk_v <= target_cp_max
+
+                if accepted:
                     raw_data = temp_raw
                     break
             
@@ -220,18 +255,23 @@ if st.session_state.generate_clicked:
                 st.stop()
                 
         st.session_state.raw_data = raw_data
+        st.session_state.raw_data_source = data_source
         st.session_state.needs_update = False
 
     raw_data = st.session_state.raw_data
+    synthetic = st.session_state.get("raw_data_source", data_source) == "Auto Generate (AI Target)"
 
     # ==========================================
     # 3. TÍNH TOÁN NĂNG LỰC QUÁ TRÌNH
     # ==========================================
     raw_mean = np.mean(raw_data)
     raw_std = np.std(raw_data, ddof=1)
-    raw_cp = tolerance / (6 * raw_std)
-    raw_cpk = min((usl - raw_mean), (raw_mean - lsl)) / (3 * raw_std)
-    raw_ca_val = (abs(raw_mean - center) / (tolerance / 2)) * 100
+    if not np.isfinite(raw_data).all() or not np.isfinite(raw_std) or raw_std <= 0:
+        st.error("Capability analysis requires finite data and a positive sample standard deviation.")
+        st.stop()
+    raw_cp = tolerance / (6 * raw_std) if two_sided else None
+    raw_cpk = min((usl - raw_mean), (raw_mean - lsl)) / (3 * raw_std) if two_sided else ((raw_mean - lsl) / (3 * raw_std) if lsl is not None else (usl - raw_mean) / (3 * raw_std))
+    raw_ca_val = (abs(raw_mean - center) / (tolerance / 2)) * 100 if two_sided else None
 
     # ==========================================
     # 4. HIỂN THỊ UI BÁO CÁO
@@ -239,19 +279,20 @@ if st.session_state.generate_clicked:
     st.markdown(f"<h1 style='text-align: center; color: #2F5597;'>{report_title}</h1>", unsafe_allow_html=True)
     st.markdown("---")
     
+    if synthetic:
+        st.caption("Auto-generated synthetic data for simulation only; not actual measured production data.")
     st.markdown("### Specifications")
     
-    yp_tol = (usl - lsl) / 2
-    secondary_tol = (secondary_usl - secondary_lsl) / 2
-    
-    df_specs = pd.DataFrame({
-        f"{primary_standard_name} (+/-{yp_tol:.3f})": [
-            f"{lsl:.3f} ~ {usl:.3f}"
-        ],
-        f"{secondary_standard_name} (+/-{secondary_tol:.3f})": [
-            f"{secondary_lsl:.3f} ~ {secondary_usl:.3f}"
-        ]
-    })
+    def spec_display(name, lower, upper):
+        if lower is not None and upper is not None:
+            return f"{name} (+/-{(upper-lower)/2:.3f})", f"{lower:.3f} ~ {upper:.3f}"
+        if lower is not None:
+            return f"{name} (Lower only)", f"≥ {lower:.3f}"
+        return f"{name} (Upper only)", f"≤ {upper:.3f}"
+
+    primary_heading, primary_value = spec_display(primary_standard_name, lsl, usl)
+    secondary_heading, secondary_value = spec_display(secondary_standard_name, secondary_lsl, secondary_usl)
+    df_specs = pd.DataFrame({primary_heading: [primary_value], secondary_heading: [secondary_value]})
     st.table(df_specs)
     
     # --- BIỂU ĐỒ PHÂN BỐ CẢI TIẾN ---
@@ -259,8 +300,13 @@ if st.session_state.generate_clicked:
     fig_dist.patch.set_facecolor('#ffffff')
     ax_dist.set_facecolor('#f8f9fa')
     
-    plot_min = min(secondary_lsl, raw_data.min()) - (raw_std * 2)
-    plot_max = max(secondary_usl, raw_data.max()) + (raw_std * 2)
+    active_limits = [v for v in (lsl, usl, secondary_lsl, secondary_usl) if v is not None]
+    if two_sided and secondary_lsl is not None and secondary_usl is not None and secondary_lsl <= lsl <= usl <= secondary_usl:
+        plot_min = min(secondary_lsl, raw_data.min()) - (raw_std * 2)
+        plot_max = max(secondary_usl, raw_data.max()) + (raw_std * 2)
+    else:
+        plot_min = min([raw_data.min()] + active_limits) - (raw_std * 2)
+        plot_max = max([raw_data.max()] + active_limits) + (raw_std * 2)
     
     counts, bins, patches = ax_dist.hist(raw_data, bins=18, 
                                          color='#5B9BD5', edgecolor='white', linewidth=1.2, alpha=0.85, zorder=2)
@@ -285,27 +331,32 @@ if st.session_state.generate_clicked:
     bbox_secondary = dict(boxstyle="round,pad=0.3", fc="#e6f2ff", ec="blue", alpha=0.9)
     
     # Vẽ Center
-    ax_dist.axvline(center, color='green', linestyle='-', linewidth=1.5, alpha=0.8, zorder=4)
-    ax_dist.text(center, text_y_center, f'{primary_standard_name} Center', color='darkgreen', 
-                 ha='center', va='bottom', fontsize=10, fontweight='bold', bbox=bbox_center, zorder=5)
+    if center is not None:
+        ax_dist.axvline(center, color='green', linestyle='-', linewidth=1.5, alpha=0.8, zorder=4)
+        ax_dist.text(center, text_y_center, f'{primary_standard_name} Center', color='darkgreen', 
+                     ha='center', va='bottom', fontsize=10, fontweight='bold', bbox=bbox_center, zorder=5)
 
     # Vẽ YP Limits
-    ax_dist.axvline(lsl, color='red', linestyle='--', linewidth=1.5, zorder=4)
-    ax_dist.text(lsl, text_y_top, f'{primary_standard_name} LSL\nLower', color='darkred', 
-                 ha='center', va='top', fontsize=9, fontweight='bold', bbox=bbox_yp, zorder=5)
+    if lsl is not None:
+        ax_dist.axvline(lsl, color='red', linestyle='--', linewidth=1.5, zorder=4)
+        ax_dist.text(lsl, text_y_top, f'{primary_standard_name} LSL\nLower', color='darkred', 
+                     ha='center', va='top', fontsize=9, fontweight='bold', bbox=bbox_yp, zorder=5)
     
-    ax_dist.axvline(usl, color='red', linestyle='--', linewidth=1.5, zorder=4)
-    ax_dist.text(usl, text_y_top, f'{primary_standard_name} USL\nUpper', color='darkred', 
-                 ha='center', va='top', fontsize=9, fontweight='bold', bbox=bbox_yp, zorder=5)
+    if usl is not None:
+        ax_dist.axvline(usl, color='red', linestyle='--', linewidth=1.5, zorder=4)
+        ax_dist.text(usl, text_y_top, f'{primary_standard_name} USL\nUpper', color='darkred', 
+                     ha='center', va='top', fontsize=9, fontweight='bold', bbox=bbox_yp, zorder=5)
 
     # Vẽ Secondary Limits
-    ax_dist.axvline(secondary_lsl, color='blue', linestyle='-.', linewidth=1.5, zorder=4)
-    ax_dist.text(secondary_lsl, text_y_mid, f'{secondary_standard_name} LSL\nLower', color='darkblue', 
-                 ha='center', va='bottom', fontsize=9, fontweight='bold', bbox=bbox_secondary, zorder=5)
+    if secondary_lsl is not None:
+        ax_dist.axvline(secondary_lsl, color='blue', linestyle='-.', linewidth=1.5, zorder=4)
+        ax_dist.text(secondary_lsl, text_y_mid, f'{secondary_standard_name} LSL\nLower', color='darkblue', 
+                     ha='center', va='bottom', fontsize=9, fontweight='bold', bbox=bbox_secondary, zorder=5)
     
-    ax_dist.axvline(secondary_usl, color='blue', linestyle='-.', linewidth=1.5, zorder=4)
-    ax_dist.text(secondary_usl, text_y_mid, f'{secondary_standard_name} USL\nUpper', color='darkblue', 
-                 ha='center', va='bottom', fontsize=9, fontweight='bold', bbox=bbox_secondary, zorder=5)
+    if secondary_usl is not None:
+        ax_dist.axvline(secondary_usl, color='blue', linestyle='-.', linewidth=1.5, zorder=4)
+        ax_dist.text(secondary_usl, text_y_mid, f'{secondary_standard_name} USL\nUpper', color='darkblue', 
+                     ha='center', va='bottom', fontsize=9, fontweight='bold', bbox=bbox_secondary, zorder=5)
 
     # Stats Box an toàn ở góc phải trên cùng
     stats_text = f"Mean = {raw_mean:.4f}\nStd. Dev. = {raw_std:.4f}\nN = {len(raw_data)}"
@@ -319,26 +370,39 @@ if st.session_state.generate_clicked:
     ax_dist.set_xlabel(x_axis_label, fontsize=12, fontweight='bold', labelpad=15)
     ax_dist.set_ylabel('Number of Steel Coils', fontsize=12, fontweight='bold', labelpad=15)
     
+    if synthetic:
+        fig_dist.text(0.5, 0.01, "Synthetic simulation data — not actual production measurements", ha="center", fontsize=9, color="gray")
     st.pyplot(fig_dist)
+    chart_buf = io.BytesIO()
+    fig_dist.savefig(chart_buf, format="png", bbox_inches="tight", dpi=300)
+    st.download_button(
+        label="📥 Download Chart (PNG)",
+        data=chart_buf.getvalue(),
+        file_name=f"{sanitize_filename(report_title)}_Chart.png",
+        mime="image/png",
+        key="download_distribution_png"
+    )
     
     st.markdown("---")
     st.markdown("### Process Capability Summary Table")
     
     df_metrics = pd.DataFrame({
         "Sample Size (N)": [len(raw_data)],
-        f"{primary_standard_name} LSL": [f"{lsl:.3f}"],
-        f"{primary_standard_name} USL": [f"{usl:.3f}"],
+        f"{primary_standard_name} LSL": [f"{lsl:.3f}" if lsl is not None else "N/A"],
+        f"{primary_standard_name} USL": [f"{usl:.3f}" if usl is not None else "N/A"],
         "Mean": [f"{raw_mean:.4f}"],
         "Std Dev": [f"{raw_std:.5f}"],
-        "Accuracy (Ca)": [f"{raw_ca_val:.2f}%"],
-        "Precision (Cp)": [f"{raw_cp:.3f}"],
+        "Accuracy (Ca)": [f"{raw_ca_val:.2f}%" if raw_ca_val is not None else "N/A"],
+        "Precision (Cp)": [f"{raw_cp:.3f}" if raw_cp is not None else "N/A"],
         "Capability (Cpk)": [f"{raw_cpk:.3f}"],
-        "Ca Grade": [get_ca_grade(raw_ca_val)],
-        "Cp Grade": [get_cp_grade(raw_cp)],
+        "Ca Grade": [get_ca_grade(raw_ca_val) if raw_ca_val is not None else "N/A"],
+        "Cp Grade": [get_cp_grade(raw_cp) if raw_cp is not None else "N/A"],
         "Cpk Grade": [get_cpk_grade(raw_cpk)]
     })
     
     st.dataframe(df_metrics, hide_index=True, use_container_width=True)
+    if not two_sided:
+        st.caption("One-sided capability: Cpk = " + ("Cpl (lower limit)" if lsl is not None else "Cpu (upper limit)") + ". Cp and Ca are not applicable.")
 
     # --- INPUT DATA VIEW ---
     st.markdown("---")
@@ -356,7 +420,7 @@ if st.session_state.generate_clicked:
     
     # --- WORD EXPORT ---
     st.markdown("<br>", unsafe_allow_html=True)
-    word_file = generate_word_report(report_title, df_specs, fig_dist, df_metrics, df_raw_view)
+    word_file = generate_word_report(report_title, df_specs, fig_dist, df_metrics, df_raw_view, synthetic=synthetic)
     
     st.download_button(
         label="📥 Download Report (Word)",
@@ -365,3 +429,5 @@ if st.session_state.generate_clicked:
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         type="primary"
     )
+
+    plt.close(fig_dist)
