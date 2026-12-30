@@ -226,7 +226,7 @@ st.sidebar.header("Process Parameters")
 report_title = st.sidebar.text_input("Report Title", value="Process Capability Analysis Report")
 
 # --- TRỤC X TÙY CHỈNH TÊN ---
-x_axis_label = st.sidebar.text_input("X-Axis Label (Tên trục X)", value="Measured Thickness (mm)")
+x_axis_label = st.sidebar.text_input("X-Axis Label", value="Measured Thickness (mm)")
 
 st.sidebar.markdown("**Primary Standard**")
 primary_standard_name = st.sidebar.text_input(
