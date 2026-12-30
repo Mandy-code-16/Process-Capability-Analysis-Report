@@ -306,34 +306,16 @@ tab_analysis, tab_formulas = st.tabs([
 
 with tab_formulas:
     st.header("2. Process Capability Formulas")
-    st.subheader("製程能力指標與評等判讀")
+    st.subheader("製程能力指標的定義")
     st.markdown("""
-依第 2.5 節的標準，**Ca、Cp、Cpk 分別評等**。Ca 與 Cp 最高為 A 級，只有 Cpk 設有 A+ 級。
-
-| 指標 | 評估重點 | A 級以上的條件 |
-|:---|:---|:---|
-| **Ca（製程準確度）** | 平均值偏離規格中心的距離，占規格寬度一半的百分比。越小表示越接近中心。 | Ca ≤ 12.5% 為 A 級。 |
-| **Cp（製程精密度）** | 比較規格寬度與製程變異。規格固定時，變異越小，Cp 越高。 | Cp ≥ 1.33 為 A 級。 |
-| **Cpk（製程能力指數）** | 同時考量平均值偏移與製程變異，評估製程符合規格的能力。 | 1.33 ≤ Cpk < 1.67 為 A 級，Cpk ≥ 1.67 為 A+ 級。 |
-
-**如何判斷改善方向？**
-
-- **Cp 為 A 級，Cpk 為 B 級或以下**：先確認平均值偏向哪一側。若 Cpl 較小，平均值較接近規格下限。若 Cpu 較小，則較接近規格上限。
-- **Cp 為 B 級或以下**：即使將平均值調回規格中心，Cpk 仍無法達到 A 級。若以 A 級為目標，需降低製程變異。
+| 指標 | 定義 |
+|:---|:---|
+| **Ca（製程準確度）** | 平均值與規格中心的絕對差距，占規格寬度一半的百分比。數值越小，表示平均值越接近規格中心。 |
+| **Cp（製程精密度）** | 規格寬度除以 6 倍樣本標準差，反映製程變異相對於規格範圍的大小，未考慮平均值的偏移。 |
+| **Cpk（製程能力指數）** | 同時考量平均值的位置與製程變異，衡量製程符合規格的能力。雙邊規格取 Cpl 與 Cpu 中較小者，單邊規格則採用對應的 Cpl 或 Cpu。 |
+| **Cpl（下限製程能力指數）** | 平均值減去規格下限（LSL），再除以 3 倍樣本標準差，反映製程符合規格下限要求的能力。 |
+| **Cpu（上限製程能力指數）** | 規格上限（USL）減去平均值，再除以 3 倍樣本標準差，反映製程符合規格上限要求的能力。 |
 """)
-    st.caption("Cpl 與 Cpu 分別表示製程對規格下限與上限的能力。雙邊規格取兩者中較小者作為 Cpk。單邊規格只按適用的 Cpl 或 Cpu 評定 Cpk，Ca 與 Cp 不適用。")
-    with st.expander("光澤度範例｜為什麼 Cp 同為 A 級，Cpk 卻不同？"):
-        st.markdown("""
-假設光澤度規格為 **18–32 GU**，規格中心為 **25 GU**，兩組資料的標準差均為 **1.50 GU**。
-
-| 平均值 | Ca | Cp | Cpk | 判讀 |
-|:---|---:|---:|---:|:---|
-| 25 GU | 0.00%（A） | 1.556（A） | 1.556（A） | 平均值位於規格中心，距上下限各 7 GU。 |
-| 29 GU | 57.14%（D） | 1.556（A） | 0.667（D） | 平均值距規格上限僅 3 GU，應優先查明光澤度偏高的原因。 |
-
-第二組的 Cpk 為 3 ÷ (3 × 1.50) = 0.666…，低於 0.67，評為 **D 級**。若先四捨五入到小數點後兩位，容易誤判為 C 級。
-""")
-    st.divider()
     st.markdown("### 2.1 Basic Statistics")
     st.latex(r"\bar{x}=\frac{1}{n}\sum_{i=1}^{n}x_i")
     st.latex(r"s=\sqrt{\frac{\sum_{i=1}^{n}(x_i-\bar{x})^2}{n-1}}")
@@ -371,17 +353,13 @@ with tab_formulas:
         "Lower only": ["N/A", "N/A", "Applicable", "N/A", "Cpl"],
         "Upper only": ["N/A", "N/A", "N/A", "Applicable", "Cpu"]
     }).set_index("Index"))
-    st.markdown("### 2.5 製程能力評等標準（Capability Grading）")
-    st.markdown("""
-| 等級 | Ca（%） | Cp | Cpk |
-|:---|:---|:---|:---|
-| **A+（優異）** | — | — | Cpk ≥ 1.67 |
-| **A（良好）** | 0% ≤ Ca ≤ 12.5% | Cp ≥ 1.33 | 1.33 ≤ Cpk < 1.67 |
-| **B（尚可）** | 12.5% < Ca ≤ 25% | 1.00 ≤ Cp < 1.33 | 1.00 ≤ Cpk < 1.33 |
-| **C（較差）** | 25% < Ca ≤ 50% | 0.67 ≤ Cp < 1.00 | 0.67 ≤ Cpk < 1.00 |
-| **D（不足）** | Ca > 50% | Cp < 0.67 | Cpk < 0.67 |
-""")
-    st.caption("評等採用未四捨五入的計算值。「—」表示該指標未設此等級。例如 Cpk = 1.667 仍屬 A 級，達 1.67 才列為 A+ 級。")
+    st.markdown("### 2.5 Capability Grading (Current App Rules)")
+    st.table(pd.DataFrame({
+        "Grade": ["A+ (Excellent)", "A (Good)", "B (Fair)", "C (Poor)", "D (Inadequate)"],
+        "Ca (%)": ["—", "0–12.5", ">12.5–25", ">25–50", ">50"],
+        "Cp": ["—", "≥1.33", "1.00–<1.33", "0.67–<1.00", "<0.67"],
+        "Cpk": ["≥1.67", "1.33–<1.67", "1.00–<1.33", "0.67–<1.00", "<0.67"]
+    }).set_index("Grade"))
     st.markdown("### 2.6 Auto Generate (AI Target) — Simulation")
     st.latex(r"\sigma_{target}=\frac{USL-LSL}{6C_{p,target}}\quad\text{(two-sided)}")
     st.latex(r"\sigma_{target}=\frac{\mu_{target}-LSL}{3C_{pk,target}}\quad\text{(lower only)}")
